@@ -70,6 +70,7 @@ export class Game {
       escape: () => (this.win.el && this.win.closable ? this.win.close() : this.platform.showMenu?.()),
     })
     this.input.bindButton(this.hud.$.fart)
+    document.addEventListener('visibilitychange', () => this.hold())
     this.listen()
   }
 
@@ -142,6 +143,8 @@ export class Game {
   hello(h) {
     this.videos.fromServer = h.video ?? null
     this.videos.refresh()
+    this.holding = false // a new connection starts unheld
+    setTimeout(() => this.hold())
     this.setKnobs(h)
     if (this.rejoined && this.screen !== 'boot') this.toMenu() // a fresh room: the old round is gone
   }
@@ -171,6 +174,7 @@ export class Game {
   setPaused(on) {
     this.paused = on
     if (on) this.input.release()
+    this.hold()
   }
   videoDone(name, given, n, need) {
     const y = window.innerHeight * 0.3
@@ -179,6 +183,13 @@ export class Game {
     this.hud.pop('YOURS!', '#ffd23c', undefined, y, 1.6)
     this.stage.fx.confetti(this.front(1.6), 26)
     this.toast(`You got: ${name}!`)
+  }
+  // Tells the server to keep me safe while an ad covers the game or the tab is hidden.
+  hold() {
+    const on = this.paused || document.hidden
+    if (on === this.holding) return
+    this.holding = on
+    this.session.send('hold', { on })
   }
   emote(id) {
     if (this.screen === 'round' || this.screen === 'results') this.session.send('emote', { id })
@@ -280,7 +291,7 @@ export class Game {
     this.menuEl.addEventListener('click', (e) => {
       const b = e.target.closest('[data-m]')
       if (!b) return
-      this.sound('press')
+      this.sound('press', { gain: 0.6 })
       const m = b.dataset.m
       if (m === 'play') this.play(frontier(this.profile), 'normal')
       else if (m === 'gift') this.gift()
@@ -297,7 +308,7 @@ export class Game {
   play(n, mode = 'normal') {
     const lock = lockOf(this.profile, n, mode)
     if (lock) return this.toast('Still locked!')
-    this.sound('press')
+    this.sound('press', { gain: 0.6 })
     this.videos.closePopup()
     this.win.close(true)
     this.last = { n, mode }
@@ -501,7 +512,7 @@ export class Game {
     } else if (type === 'warning') {
       this.sound('spotted', { gain: 0.8, rate: 0.8 })
       this.hud.pop('SUSPICIOUS...', '#ff7ab8', undefined, window.innerHeight * 0.4, 1.2)
-    } else if (type === 'sensor') (this.sound('alarm', { gain: 0.5 }), this.hud.big('SENSOR TRIPPED!', { color: '#ff5a5a' }))
+    } else if (type === 'sensor') (this.sound('alarm', { gain: 0.9 }), this.hud.big('SENSOR TRIPPED!', { color: '#ff5a5a' }))
     else if (type === 'spotted') (this.sound('spotted'), fx.bump(0.3, -2), audio.duck(0.15, 1.4))
     else if (type === 'item') this.itemUsed({ from: this.myId, item: d.item })
     else if (type === 'cough') (this.live = audio.playEvent('cough', { gain: 0.5 }), setTimeout(() => this.live?.fade(0.5), 3200))
@@ -548,7 +559,7 @@ export class Game {
       this.live = null
       this.sound('tell', { gain: 0.55 })
       if (ev?.sfx) {
-        this.live = audio.playEvent(ev.sfx, { gain: ev.kind === 'loud' ? 0.3 : 0.14, attack: 0.3 })
+        this.live = audio.playEvent(ev.sfx, { gain: ev.kind === 'loud' ? 0.42 : 0.17, attack: 0.3 })
         this.liveId = ev.id
       }
     } else if (s.type === 'cover') {

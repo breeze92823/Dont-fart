@@ -206,7 +206,7 @@ export const SFX = {
   alert: () => tone(0.35, (t) => 560 + 900 * t, sq, (t) => 0.4 * hump(t, 0.16)),
   tell: () => sum(tone(0.3, (t) => 620 + 1100 * t, Math.sin, (t) => 0.8 * hump(t, 0.22)), tone(0.3, (t) => 1240 + 2200 * t, Math.sin, (t) => 0.2 * hump(t, 0.22))),
   turnback: () => sum(mul(bp(noise(0.4), (t) => 500 + 2400 * t, 2), (t) => hump(t, 0.35)), tone(0.4, (t) => 300 + 500 * t, Math.sin, (t) => 0.4 * hump(t, 0.35))),
-  heart: () => sum(thump(52, 0.6, 0.07), add(buf(0.6), thump(46, 0.4, 0.09), 0.17, 0.8)),
+  heart: () => sum(thump(52, 0.6, 0.07), add(buf(0.6), thump(46, 0.4, 0.09), 0.17, 0.8), many(0.6, 2, (i) => [thump(430, 0.14, 0.035), i * 0.17, 0.55 - i * 0.12])), // plus a knock that phones can play
   rumbletum: () => mul(lp(tone(0.9, (t) => 70 + 40 * Math.sin(t * 17) + 20 * Math.sin(t * 41), saw), 420), (t) => hump(t, 0.9) * (0.6 + 0.4 * Math.sin(t * 50))),
   spray: () => mul(hp(noise(0.8), 3000), (t) => Math.min(1, t / 0.02) * Math.exp(-Math.max(0, t - 0.4) * 9)),
   chew: () => many(0.8, 5, (i) => [mul(bp(noise(0.09), R(500, 900), 2), (t) => env(t, 0.006, 0.02)), i * 0.15, 1]),
@@ -435,12 +435,71 @@ export function music(id) {
 }
 
 // --- Entry point ------------------------------------------------------------------------------------------------------
+// Peaks say little about loudness: every sound is brought to the same loudness here, so the gains in
+// the game mean the same for all of them.
+const highpass = (b, f) => {
+  const a = Math.exp((-TAU * f) / SR)
+  const o = new Float32Array(b.length)
+  let y = 0
+  let px = 0
+  for (let i = 0; i < b.length; i++) {
+    y = a * (y + b[i] - px)
+    px = b[i]
+    o[i] = y
+  }
+  return o
+}
+const power = (b) => b.reduce((a, x) => a + x * x, 0)
+// dB of the loudest 0.4 s, weighted roughly like the ear (little bass, more treble).
+export function loudness(b) {
+  const h = highpass(b, 60)
+  const t = highpass(h, 1600)
+  const w = Math.floor(0.4 * SR)
+  let sum = 0
+  let max = 0
+  const at = (i) => (h[i] + 0.6 * t[i]) ** 2
+  for (let i = 0; i < b.length; i++) {
+    sum += at(i) - (i >= w ? at(i - w) : 0)
+    if (sum > max) max = sum
+  }
+  return 10 * Math.log10(max / w + 1e-12)
+}
+// The share of a sound that a phone speaker can play.
+export const phoneShare = (b) => power(highpass(highpass(b, 350), 350)) / (power(b) + 1e-9)
+
+function master(b, target, loops) {
+  b = highpass(b, 25) // no offset, no inaudible rumble
+  // Bass-only sounds get overtones, or phones would play next to nothing.
+  const share = phoneShare(b)
+  if (share < 0.25) {
+    const over = highpass(highpass(b.map((x) => Math.abs(Math.tanh(x * 3)) + 0.5 * Math.tanh(x * 5)), 300), 300)
+    const g = Math.sqrt((power(b) * (0.3 - share)) / (power(over) + 1e-9))
+    for (let i = 0; i < b.length; i++) b[i] += over[i] * g
+  }
+  const gain = 10 ** (Math.max(-14, Math.min(6, target - loudness(b))) / 20)
+  for (let i = 0; i < b.length; i++) {
+    const x = b[i] * gain
+    const a = Math.abs(x)
+    b[i] = a < 0.7 ? x : Math.sign(x) * (0.7 + 0.25 * Math.tanh((a - 0.7) / 0.25))
+  }
+  // Loops meet without a step; one-shots end in silence.
+  const n = Math.min(b.length >> 2, loops ? 240 : 120)
+  const step = b[0] - b[b.length - 1]
+  for (let i = 1; i <= n; i++) {
+    const k = i / n
+    const j = b.length - n + i - 1
+    if (loops) b[j] = Math.max(-0.95, Math.min(0.95, b[j] + step * k * k))
+    else b[j] *= 1 - k
+  }
+  return b
+}
+
 export function render(job) {
-  if (job.kind === 'music') return music(job.id)
-  if (job.kind === 'fart') return fart(job.seed, job.opt)
+  if (job.kind === 'music') return master(music(job.id), -15, true)
+  if (job.kind === 'fart') return master(fart(job.seed, job.opt), job.opt?.loud === false ? -15 : -12, job.opt?.loud !== false)
   rng = makeRng([...job.id].reduce((a, c) => a * 33 + c.charCodeAt(0), 5))
-  if (job.kind === 'amb') return norm(loop((AMBIENCE[job.id] ?? AMBIENCE.room)(), 0.4), 0.5)
+  if (job.kind === 'amb') return master(norm(loop((AMBIENCE[job.id] ?? AMBIENCE.room)(), 0.4), 0.5), -17, true)
   const make = SFX[job.id]
   if (!make) return buf(0.05)
-  return norm(make(), 0.85)
+  return master(norm(make(), 0.85), -13, LOOPS.has(job.id))
 }

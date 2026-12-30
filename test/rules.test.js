@@ -252,6 +252,44 @@ test('host: a caught player does not end the round for the others, and trolls hu
   assert.ok(h.inbox.get('b').some(([t, d]) => t === 'result' && d.win && d.stars >= 1))
 })
 
+test('host: an ad break or hidden tab can never hurt anyone, and cannot be abused for long', () => {
+  const h = mkHost()
+  h.add('a')
+  h.host.message('a', 'play', { scene: 1 })
+  h.step(4)
+  const round = h.host.players.get('a').inst.round
+  const a = round.players.get('a')
+  a.gas = 99
+  h.host.message('a', 'hold', { on: true })
+  const t = round.t
+  h.step(30) // a 30 s ad, alone: the room waits
+  assert.ok(round.t - t < 0.1 && a.gas < 100 && a.sus === 0 && a.stats.blowouts === 0)
+  h.host.message('a', 'hold', { on: false })
+  h.step(1)
+  assert.ok(round.t > t + 0.8)
+  // With company the round goes on for the others, and the held player stays safe.
+  h.add('b')
+  h.add('c')
+  h.host.message('a', 'quit')
+  h.host.message('b', 'play', { scene: 1 })
+  h.host.message('c', 'play', { scene: 1 })
+  h.step(4)
+  const r2 = h.host.players.get('b').inst.round
+  assert.equal(r2, h.host.players.get('c').inst.round)
+  h.host.message('b', 'hold', { on: true })
+  h.step(0.1)
+  const [t2, gas] = [r2.t, r2.players.get('b').gas]
+  h.step(5)
+  assert.ok(r2.t > t2 + 4.8)
+  assert.ok(Math.abs(r2.players.get('b').gas - gas) < 0.5 && r2.players.get('c').gas > gas + 8)
+  // Holding forever does not work.
+  h.host.message('a', 'play', { scene: 1 })
+  h.step(3.5)
+  h.host.message('a', 'hold', { on: true })
+  h.step(ROOM.hold + 3)
+  assert.ok(h.host.players.get('a').inst.round.t > 2)
+})
+
 test('host: locked scenes, unknown items and empty slots are refused', () => {
   const h = mkHost()
   const a = h.add('a')

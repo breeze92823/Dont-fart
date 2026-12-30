@@ -18,6 +18,9 @@ const SEAT = ['thighL', 'thighR', 'shinL', 'shinR']
 const UPPER = /^(Spine|Neck|Arm)/
 const VICTORY = { cheer: 'cheer', flex: 'flex', wave: 'wave', dab: 'dab', robot: 'hold', fan: 'nose', zen: 'om', king: 'cheer' }
 const rad = Math.PI / 180
+const Q = new THREE.Quaternion()
+const Q2 = new THREE.Quaternion()
+const E = new THREE.Euler()
 
 let emotes = null
 async function emoteClip(id, apiUrl) {
@@ -67,6 +70,9 @@ export class RemoteAvatar {
     this.model = model
     this.body.add(model)
     this.rig = new PlayerRig(model)
+    // Emote clips also turn the shoulder pivots, which our own poses never touch.
+    this.clipBones = [...this.rig.bindings, ...['ArmL_Offset', 'ArmR_Offset'].map((n) => model.nodes?.[n]).filter(Boolean).map((bone) => ({ bone, rest: bone.quaternion.clone() }))]
+    this.clipW = 0
     this.drop()
   }
   drop() {
@@ -145,7 +151,7 @@ export class RemoteAvatar {
   }
   async emote(id) {
     const clip = await emoteClip(id, this.platform.apiUrl)
-    if (clip?.tracks && !this.dead) (this.clip = clip), (this.clipT = 0)
+    if (clip?.tracks && !this.dead) (this.clip = this.lastClip = clip), (this.clipT = 0)
   }
 
   update(dt) {
@@ -157,7 +163,7 @@ export class RemoteAvatar {
     const p = this.target
     p.reset()
     const def = POSES[this.actT > 0 && this.actPose ? this.actPose : this.pose]
-    for (const k in def) if (MAP[k] && (!this.sit || !SEAT.includes(k) || true)) p.set(MAP[k], ...def[k])
+    for (const k in def) if (MAP[k]) p.set(MAP[k], ...def[k])
     if (this.sit) for (const k of SEAT) p.set(MAP[k], ...POSES.sit[k])
     const br = Math.sin(t * 1.9)
     p.add('Spine1', br * 0.018, 0, Math.sin(t * 0.7) * 0.012)
@@ -166,24 +172,34 @@ export class RemoteAvatar {
     if (this.actT > 0 && this.motion === 'tremble') p.add('Spine1', Math.sin(t * 44) * 0.02)
     this.now.lerpBetween(this.now, p, 1 - Math.exp(-10 * dt))
     this.rig.applyPose(this.now)
-    if (this.clip) this.playClip(dt)
+    this.playClip(dt)
   }
 
-  // Bloxity clip: degree deltas over the bind pose. Seated players move the upper body only.
+  // Bloxity clip: degree deltas over the bind pose. Seated players move the upper body only. Upper
+  // bones the clip does not mention return to the bind pose, or our seated arms would bend it.
   playClip(dt) {
-    this.clipT += dt
-    const { len = 2, loop, tracks } = this.clip
-    if (!loop && this.clipT > len) return void (this.clip = null)
-    if (this.clipT > 8) return void (this.clip = null)
-    const time = loop ? this.clipT % len : this.clipT
-    const w = Math.min(1, this.clipT / 0.12)
-    this.e ??= new THREE.Euler()
-    this.q ??= new THREE.Quaternion()
-    for (const b of this.rig.bindings) {
+    const c = this.clip
+    if (c) {
+      this.clipT += dt
+      if (this.clipT > (c.loop ? Math.max(c.len * 2, 4) : c.len)) this.clip = null
+    }
+    this.clipW = Math.max(0, Math.min(1, this.clipW + (this.clip ? dt : -dt) / 0.12))
+    if (!this.lastClip || (!this.clipW && !this.clip)) {
+      if (this.clipOn) for (const b of this.clipBones) if (/_Offset$/.test(b.bone.name)) b.bone.quaternion.copy(b.rest)
+      this.clipOn = false
+      return
+    }
+    this.clipOn = true
+    const { len = 2, loop, tracks } = this.lastClip
+    const time = loop ? this.clipT % len : Math.min(this.clipT, len)
+    for (const b of this.clipBones) {
+      const upper = UPPER.test(b.bone.name)
       const keys = tracks[b.bone.name]
-      if (!keys?.length || (this.sit && !UPPER.test(b.bone.name))) continue
-      this.q.copy(b.rest).multiply(new THREE.Quaternion().setFromEuler(sample(keys, time, this.e)))
-      b.bone.quaternion.slerp(this.q, w)
+      if (this.sit ? !upper : !upper && !keys?.length) continue
+      Q.copy(b.rest)
+      if (keys?.length) Q.multiply(Q2.setFromEuler(sample(keys, time, E)))
+      if (/_Offset$/.test(b.bone.name)) b.bone.quaternion.copy(b.rest)
+      b.bone.quaternion.slerp(Q, this.clipW)
     }
   }
 

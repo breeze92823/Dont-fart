@@ -27,5 +27,5 @@ The server is `../Dont-fart-backend` (Colyseus + MongoDB, its own git repo). Rul
 - The middle of the screen stays clear during play; only short-lived text may appear.
 - Budgets on phones: ~100 draw calls, ~150k triangles with shadows, no allocations in the frame loop, few large soft particles. Dull surfaces use Lambert materials on purpose (PBR doubled the cost on integrated GPUs).
 - Every UI change: check 360x640, 375x812, 812x375, 768x1024, 1920x1080; touch targets at least 44 px.
-- New sounds: add a recipe in `synth.js`; the tests render every one. New assets: record them in `ASSETS.md`.
+- New sounds: add a recipe in `synth.js`; `master()` brings all to the same loudness, so set how loud something plays with `gain` where it is played. The tests render every one. New assets: record them in `ASSETS.md`.
 - A change of a message or rule that old clients cannot handle: raise `RULES_VERSION`.
