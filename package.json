@@ -1,17 +1,21 @@
 {
-  "name": "bowling-roll",
+  "name": "dont-fart",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "build:dev": "vite build --mode development",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test \"test/*.test.js\"",
+    "sync:shared": "node scripts/sync-shared.mjs",
+    "sim:economy": "node scripts/sim-economy.mjs"
   },
   "dependencies": {
     "@colyseus/sdk": "^0.18.6",
-    "@dimforge/rapier3d-compat": "^0.14.0",
+    "@fontsource/fredoka": "^5.0.0",
+    "@fontsource/montserrat": "^5.0.0",
     "three": "^0.171.0"
   },
   "devDependencies": {

@@ -2,3 +2,6 @@ node_modules
 dist
 .env
 .env.local
+# Reference pictures of another game: never publish them.
+Reference-Screenshots/*
+!Reference-Screenshots/README.md

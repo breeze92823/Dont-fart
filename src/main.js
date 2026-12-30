@@ -1,184 +1,125 @@
-import { ACESFilmicToneMapping, Clock, Group, PCFSoftShadowMap, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three'
-import { CAMERA, graphicsPreset, RENDER } from './config.js'
+// Boot: Bloxity SDK -> renderer -> game server (or a local game) -> first scene -> loop.
+import '@fontsource/montserrat/latin-900.css'
+import '@fontsource/fredoka/latin-600.css'
+import './ui/style.css'
 import * as bloxity from './bloxity.js'
-import { install as installInput, onKey } from './input.js'
-import { installTouch } from './touch.js'
-import { createPlayerBody, interpolate as interpolatePlayer, player, resetPlayer, respawn } from './player.js'
-import { setCameraSensitivity, syncYawToPlayer, update as updateCamera } from './camera.js'
-import { onModeChanged, toggleMode } from './modes.js'
-import { bodyCount, initPhysics, stepPhysics } from './physics.js'
-import { createLighting } from './lighting.js'
-import { buildGround, createWorld, landColliders } from './world.js'
-import { createPostFx } from './postfx.js'
-import { setNeonBloom } from './propkit.js'
-import { buildDefaultCharacter, loadBaseCharacter } from './avatar/character.js'
-import { applyProportions, attachEquippedAccessories } from './avatar/loader.js'
-import { disposeAnimator, makeAnimator } from './avatar/animator.js'
+import { initAudio, setMuted, setVolumes, audioStats } from './engine/audio.js'
+import { Stage } from './engine/stage.js'
+import { Game } from './game/game.js'
+import { RemoteAvatar } from './game/remote.js'
+import { Session } from './game/session.js'
+import { DEV_SERVER } from './config.js'
+import { Net } from './net.js'
 
-// Boot order: Bloxity SDK -> renderer -> Rapier (async wasm) -> ground + sky + lighting,
-// player body -> avatar (async, swaps in when ready) -> loop. The SDK is optional at every step.
-let lighting = null
-let renderer = null
-let postfx = null
-
-// Settings come from the portal's settings menu (or their defaults offline).
-function applySetting(key, value) {
-  if (key === 'camera_sensitivity') setCameraSensitivity(value)
-  else if (key === 'fullscreen') bloxity.requestFullscreen(value)
-  else if (key === 'graphics_quality' && renderer) {
-    const next = graphicsPreset(value)
-    renderer.shadowMap.enabled = next.shadows
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, next.dpr))
-    lighting?.setShadows(next)
-    postfx?.configure(next)
-    setNeonBloom(next.bloom)
-    postfx?.setSize(window.innerWidth, window.innerHeight)
-  }
-}
-bloxity.onSetting(applySetting)
 bloxity.init()
+initAudio()
 
-// --- Renderer ---------------------------------------------------------------
-const preset = graphicsPreset(bloxity.settings.graphics_quality)
-renderer = new WebGLRenderer({ antialias: preset.antialias, powerPreference: 'high-performance' })
-renderer.outputColorSpace = SRGBColorSpace
-renderer.toneMapping = ACESFilmicToneMapping
-renderer.toneMappingExposure = RENDER.exposure
-renderer.shadowMap.enabled = preset.shadows
-renderer.shadowMap.type = PCFSoftShadowMap
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, preset.dpr))
-document.body.appendChild(renderer.domElement)
-installInput(() => bloxity.showMenu(), renderer.domElement) // Esc opens the portal menu
+const stage = new Stage(bloxity.settings.graphics_quality)
+const session = new Session()
+const game = new Game({
+  stage,
+  session,
+  platform: {
+    showMenu: bloxity.showMenu,
+    screen: bloxity.screen,
+    gameplay: bloxity.gameplay,
+    newRun: bloxity.newRun,
+    playerJoined: bloxity.playerJoined,
+    death: bloxity.deathShow,
+    deathHide: bloxity.deathHide,
+    canRevive: bloxity.canRevive,
+    videos: { config: bloxity.videoConfig, ready: bloxity.adsReady, watch: bloxity.watchItem, onBreak: bloxity.onBreak, popupTurn: bloxity.takePopupTurn, popupDismissed: bloxity.popupDismissed },
+    // The video ran: the server checks the token, then answers `revive`.
+    async revive({ hide, show }) {
+      const off = bloxity.onBreak((on) => on && hide())
+      const token = await bloxity.watchRevive()
+      off()
+      if (!token) return show(), false
+      session.net ? session.send('revive', { token }) : session.localRevive()
+      return true
+    },
+  },
+})
+game.makeAvatar = (info) => new RemoteAvatar(info, bloxity.avatarPlatform)
+const boot = document.getElementById('boot')
 
-const scene = new Scene()
-const camera = new PerspectiveCamera(CAMERA.fov, 1, CAMERA.near, CAMERA.far)
-postfx = createPostFx(renderer, scene, camera)
-postfx.configure(preset)
-
-function resize() {
-  renderer.setSize(window.innerWidth, window.innerHeight)
-  postfx.setSize(window.innerWidth, window.innerHeight)
-  camera.aspect = window.innerWidth / window.innerHeight
-  camera.updateProjectionMatrix()
+function applySetting(key, value) {
+  if (key === 'graphics_quality') stage.quality !== value && stage.setQuality(value)
+  else if (key === 'master_volume') setVolumes({ master: value / 100 })
+  else if (key === 'music_volume') setVolumes({ music: value / 100 })
+  else if (key === 'camera_sensitivity') game.sens = value
+  else if (key === 'fullscreen') bloxity.requestFullscreen(value)
+  else if (key === 'show_fps') fps.classList.toggle('hide', !value)
 }
-window.addEventListener('resize', resize)
-resize()
-
+const fps = document.createElement('div')
+fps.id = 'fps'
+fps.className = 'hide'
+document.body.append(fps)
+bloxity.onSetting(applySetting)
 for (const key of Object.keys(bloxity.settings)) applySetting(key, bloxity.settings[key])
 
-// --- Physics + ground + sky --------------------------------------------------
-bloxity.loadingStep('Starting physics')
-await initPhysics()
+// The HUD stays out of what Bloxity draws (toolbar and chat, top left).
+bloxity.onReservedAreas((areas) => {
+  const w = window.innerWidth
+  const bar = areas.find((a) => a.id === 'toolbar')
+  const chat = areas.find((a) => a.id === 'chat')
+  const bottom = bar ? bar.top + bar.height : 0
+  const style = document.documentElement.style
+  const right = bar ? bar.left + bar.width : 0
+  style.setProperty('--top', `${bottom}px`)
+  style.setProperty('--timer-top', `${right > w / 2 - 110 ? bottom : 0}px`)
+  style.setProperty('--right-top', `${right > w - 330 ? bottom : 0}px`)
+  game.hud.topSafe = bottom
+  game.chatArea = chat
+})
 
-lighting = createLighting(scene, renderer, preset)
-const world = createWorld(scene) // the sea and clouds
-buildGround(scene)
-landColliders()
-createPlayerBody()
-syncYawToPlayer()
+const fontsReady = Promise.race([Promise.all(['900 40px Montserrat', '600 40px Fredoka'].map((f) => document.fonts.load(f))), new Promise((r) => setTimeout(r, 2500))]).catch(() => {})
 
-// --- Player avatar ----------------------------------------------------------
-// The Bloxity base rig (player.glb; procedural fallback if it fails), dressed
-// with the signed-in player's equipped cosmetics and body proportions. It
-// rebuilds on customizer edits and sign-in/out.
-const playerGroup = new Group()
-scene.add(playerGroup)
-let avatar = null
-let animator = null
-let generation = 0
-let avatarReady = false
-
-function setAvatar(next) {
-  if (avatar) playerGroup.remove(avatar)
-  disposeAnimator(animator)
-  avatar = next
-  playerGroup.add(avatar)
-  animator = makeAnimator(avatar)
-}
-
-setAvatar(buildDefaultCharacter()) // visible immediately; replaced once the rig loads
-
-async function loadAvatar() {
-  // The SDK fires twice per change (optimistic + confirmed); only the newest load may land.
-  const mine = ++generation
-  try {
-    const group = await loadBaseCharacter()
-    if (mine !== generation) return
-    const equipped = bloxity.authState.user ? bloxity.getEquippedAvatar() : null
-    await attachEquippedAccessories(group, equipped, { skinTextureUrl: bloxity.getSkinTextureUrl() })
-    if (mine !== generation) return
-    applyProportions(group, bloxity.authState.user ? bloxity.getProportions() : null)
-    setAvatar(group)
-  } finally {
-    if (mine === generation) avatarReady = true
-  }
-}
-
-let signedIn = null
+// Ad breaks: everything stops and falls silent, and carries on by itself afterwards.
+bloxity.onBreak((on) => {
+  game.setPaused(on)
+  setMuted(on)
+})
+bloxity.onRespawnRequest(() => game.toMenu())
+bloxity.onEmote((id) => game.emote(id))
+bloxity.onChat((m, text, seconds) => game.chat(m, text, seconds))
+const sendLook = () => session.net && session.send('look', bloxity.myLook())
+bloxity.onAvatarChanged(sendLook)
+bloxity.onProportionsChanged(sendLook)
+let uid = null
 bloxity.subscribeAuth((s) => {
-  const now = !!s.user
-  if (now !== signedIn) {
-    signedIn = now
-    loadAvatar() // also runs once at start to swap in the real rig
-  }
-})
-bloxity.onAvatarChanged(loadAvatar)
-bloxity.onProportionsChanged(() => applyProportions(avatar, bloxity.getProportions()))
-bloxity.onRespawnRequest(respawn)
-
-// --- Modes + keys --------------------------------------------------------------
-onModeChanged((mode) => {
-  playerGroup.visible = mode !== 'player' // first person: you are the camera
-})
-onKey('KeyV', toggleMode)
-onKey('KeyN', () => lighting.toggleDayNight())
-onKey('KeyR', respawn)
-installTouch({ mode: toggleMode, day: () => lighting.toggleDayNight(), respawn })
-
-// --- Loop -------------------------------------------------------------------
-const clock = new Clock()
-let shownLoading = true
-let readySince = 0
-
-renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.1) // clamp huge frames (tab switch, breakpoint)
-  const elapsed = clock.elapsedTime
-
-  stepPhysics(dt) // runs the player controller + world at the fixed rate, interpolates bodies
-  interpolatePlayer()
-
-  const p = player.renderPosition
-  playerGroup.position.set(p.x, p.y, p.z)
-  playerGroup.rotation.y = player.facing
-  animator?.update(dt, {
-    grounded: player.grounded,
-    speed: Math.hypot(player.velocity.x, player.velocity.z),
-    verticalVelocity: player.velocity.y,
-    turn: 0,
-  })
-
-  updateCamera(camera, dt)
-  world.update(dt, elapsed)
-  lighting.update(dt, playerGroup.position)
-  postfx.render()
-
-  // Loading ends once the scene has drawn and the avatar has had its chance (max ~5 s).
-  if (shownLoading) {
-    readySince += dt
-    if (avatarReady || readySince > 5) {
-      shownLoading = false
-      bloxity.notifyFirstFrame()
-    }
-  }
+  const now = s.user?._id ?? ''
+  if (uid !== null && now !== uid && session.net) session.send('identify', { token: bloxity.getToken() })
+  if (s.ready) uid = now
 })
 
-window.addEventListener('beforeunload', bloxity.teardown)
+let last = performance.now()
+stage.renderer.setAnimationLoop((now) => {
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000))
+  last = now
+  if (!game.view) return
+  game.update(dt)
+  stage.render(dt)
+  if (!fps.classList.contains('hide')) fps.textContent = `${Math.round(stage.frames.fps)} fps`
+})
 
-// Dev-only console hook, e.g. __game.teleport(-24, 0, 6, Math.PI / 2)
-if (import.meta.env.DEV) {
-  const teleport = (x, y, z, facing = player.facing) => {
-    resetPlayer({ x, y, z }, facing)
-    syncYawToPlayer()
-  }
-  window.__game = { player, scene, renderer, camera, postfx, bodies: bodyCount, toggleMode, teleport }
-}
+await fontsReady
+// Signed-in players get their save; wait for the portal's answer (at most a few seconds).
+await new Promise((resolve) => {
+  const off = bloxity.subscribeAuth((s) => s.ready && setTimeout(() => (off(), resolve())))
+})
+const online = DEV_SERVER || bloxity.canResolveServer()
+if (online) boot.textContent = 'Finding a seat...'
+await session.start(online && (async () => {
+  const net = new Net(session, { onHello: (h) => game.hello(h), onState: (st) => game.netState(st) })
+  net.friends = await Promise.race([bloxity.friendIds(), new Promise((r) => setTimeout(r, 1200, []))])
+  return net.connect(120_000)
+}), bloxity.displayName(), { canSwitch: () => game.screen === 'menu' || game.screen === 'results', onSwitch: (old) => game.switched(old) })
+await game.profileReady
+await game.boot()
+boot.classList.add('out')
+setTimeout(() => boot.remove(), 500)
+bloxity.notifyFirstFrame()
+window.addEventListener('pagehide', bloxity.teardown)
+
+if (import.meta.env.DEV) (await import('./dev.js')).install({ game, stage, session, audioStats })
